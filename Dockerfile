@@ -1,35 +1,72 @@
-FROM ubuntu:18.04
+FROM ubuntu:24.04
+LABEL maintainer="uday kiran reddy"
 
-LABEL maintainer="Bibin Wilson <bibinwilsonn@gmail.com>"
+# Build arguments (can override at build time)
+ARG JDK_VERSION=17
+ARG NODE_VERSION=18
+ARG MAVEN_VERSION=3.9.4
 
-# Make sure the package repository is up to date.
+# Environment variables
+ENV DEBIAN_FRONTEND=noninteractive
+ENV JAVA_HOME=/usr/lib/jvm/java-${JDK_VERSION}-openjdk-amd64
+ENV MAVEN_HOME=/opt/maven
+ENV PATH="${PATH}:${MAVEN_HOME}/bin"
+
+# Install minimal dependencies
 RUN apt-get update && \
-    apt-get -qy full-upgrade && \
-    apt-get install -qy git && \
-# Install a basic SSH server
-    apt-get install -qy openssh-server && \
-    sed -i 's|session    required     pam_loginuid.so|session    optional     pam_loginuid.so|g' /etc/pam.d/sshd && \
-    mkdir -p /var/run/sshd && \
-# Install JDK 8 (latest stable edition at 2019-04-01)
-    apt-get install -qy openjdk-8-jdk && \
-# Install maven
-    apt-get install -qy maven && \
-# Cleanup old packages
-    apt-get -qy autoremove && \
-# Add user jenkins to the image
-    adduser --quiet jenkins && \
-# Set password for the jenkins user (you may want to alter this).
-    echo "jenkins:jenkins" | chpasswd && \
-    mkdir /home/jenkins/.m2
+    apt-get install -y --no-install-recommends \
+        git \
+        openssh-server \
+        curl \
+        wget \
+        unzip \
+        ca-certificates \
+        gnupg && \
+    rm -rf /var/lib/apt/lists/*
 
-#ADD settings.xml /home/jenkins/.m2/
+# Install Java dynamically
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends openjdk-${JDK_VERSION}-jdk && \
+    echo "JAVA_HOME=${JAVA_HOME}" >> /etc/environment && \
+    rm -rf /var/lib/apt/lists/*
+
+# Install Node.js dynamically
+RUN curl -fsSL https://deb.nodesource.com/setup_${NODE_VERSION}.x | bash - && \
+    apt-get install -y --no-install-recommends nodejs && \
+    rm -rf /var/lib/apt/lists/*
+
+# Enable Yarn via Corepack
+RUN corepack enable && corepack prepare yarn@stable --activate
+
+# Install Maven dynamically
+RUN curl -fsSL https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.tar.gz \
+    | tar -xz -C /opt && \
+    ln -s /opt/apache-maven-${MAVEN_VERSION} /opt/maven && \
+    echo 'export PATH=$PATH:/opt/maven/bin' > /etc/profile.d/maven.sh
+
+# Ensure PATH is available in SSH sessions
+RUN echo "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/maven/bin" >> /etc/environment
+
+# Create Jenkins user
+RUN adduser --quiet jenkins && \
+    echo "jenkins:jenkins" | chpasswd && \
+    mkdir -p /home/jenkins/.m2 /home/jenkins/.ssh /workspace && \
+    chown -R jenkins:jenkins /home/jenkins /workspace && \
+    echo 'export PATH=$PATH:/opt/maven/bin' >> /home/jenkins/.bashrc && \
+    echo 'export PATH=$PATH:/opt/maven/bin' >> /home/jenkins/.profile
+
+# Ensure Maven is readable by all users
+RUN chmod -R a+rX /opt/maven
+
 # Copy authorized keys
 COPY .ssh/authorized_keys /home/jenkins/.ssh/authorized_keys
+RUN chmod 700 /home/jenkins/.ssh && chmod 600 /home/jenkins/.ssh/authorized_keys
 
-RUN chown -R jenkins:jenkins /home/jenkins/.m2/ && \
-    chown -R jenkins:jenkins /home/jenkins/.ssh/
+# SSH setup
+RUN mkdir -p /var/run/sshd && \
+    sed -i 's|session    required     pam_loginuid.so|session    optional     pam_loginuid.so|g' /etc/pam.d/sshd
 
-# Standard SSH port
+WORKDIR /workspace
 EXPOSE 22
 
 CMD ["/usr/sbin/sshd", "-D"]
